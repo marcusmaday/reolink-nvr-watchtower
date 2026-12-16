@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.5
+
+- Start new event clips with 10 seconds of buffered footage by default.
+- Restart a camera's rolling recorder when it stops producing video segments, so event clips recover without manual add-on restarts.
+
 ## 0.5.4
 
 - Fix AI snapshot enrichment again by falling back to the authenticated Home Assistant `camera_proxy` endpoint for the configured snapshot camera when static `/local/...` files are not readable from the add-on.

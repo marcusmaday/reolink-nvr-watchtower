@@ -7,6 +7,7 @@ Continuous RTSP segment recorder used to build pre-roll event clips.
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 SEGMENT_NAME_RE = re.compile(r"^(?P<stamp>\d{8}T\d{6})(?:_(?P<index>\d+))?\.ts$")
 PRUNE_INTERVAL_SECONDS = 30
+RECORDER_CHECK_SECONDS = 10
+RECORDER_STALL_SECONDS = 30
 
 
 @dataclass
@@ -93,6 +96,8 @@ class RollingSegmentBuffer:
         assert self._rtsp_url
         while self._running:
             self._prune_old_segments(force=True)
+            last_segment_mtime_ns = self._latest_segment_mtime_ns()
+            last_output_at = time.monotonic()
             cmd = [
                 self.ffmpeg_bin,
                 "-hide_banner",
@@ -144,10 +149,27 @@ class RollingSegmentBuffer:
                 stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
                 while self._running:
                     try:
-                        await asyncio.wait_for(proc.wait(), timeout=PRUNE_INTERVAL_SECONDS)
+                        await asyncio.wait_for(proc.wait(), timeout=RECORDER_CHECK_SECONDS)
                         break
                     except asyncio.TimeoutError:
                         self._prune_old_segments()
+                        newest_mtime_ns = self._latest_segment_mtime_ns()
+                        if newest_mtime_ns > last_segment_mtime_ns:
+                            last_segment_mtime_ns = newest_mtime_ns
+                            last_output_at = time.monotonic()
+                        elif time.monotonic() - last_output_at >= RECORDER_STALL_SECONDS:
+                            logger.warning(
+                                "Rolling recorder for channel %d produced no segment data for %ds; restarting",
+                                self.channel,
+                                RECORDER_STALL_SECONDS,
+                            )
+                            proc.terminate()
+                            try:
+                                await asyncio.wait_for(proc.wait(), timeout=5)
+                            except asyncio.TimeoutError:
+                                proc.kill()
+                                await proc.wait()
+                            break
                 self._prune_old_segments(force=True)
                 stderr_task.cancel()
                 try:
@@ -183,7 +205,18 @@ class RollingSegmentBuffer:
                     continue
                 lowered = text.lower()
                 if "error" in lowered or "warn" in lowered or "fail" in lowered:
+                    if self._rtsp_url:
+                        text = text.replace(self._rtsp_url, "rtsp://[redacted]")
                     logger.info("Rolling recorder ffmpeg[%d]: %s", self.channel, text)
+
+    def _latest_segment_mtime_ns(self) -> int:
+        latest = 0
+        for path in self.storage_dir.glob("*.ts"):
+            try:
+                latest = max(latest, path.stat().st_mtime_ns)
+            except FileNotFoundError:
+                continue
+        return latest
 
     async def _resolve_rtsp_url(self) -> Optional[str]:
         if hasattr(self.nvr_client, "get_rtsp_url"):
@@ -325,7 +358,7 @@ class RollingSegmentBuffer:
     def get_stats(self) -> dict:
         segments = self._load_segments()
         return {
-            "running": self._running,
+            "running": self.is_running(),
             "channel": self.channel,
             "storage_dir": str(self.storage_dir),
             "segment_seconds": self.segment_seconds,
@@ -334,4 +367,5 @@ class RollingSegmentBuffer:
             "segments": len(segments),
             "oldest_segment": segments[0].start_time.isoformat() if segments else None,
             "newest_segment": segments[-1].start_time.isoformat() if segments else None,
+            "newest_segment_age_seconds": round(max(time.time_ns() - self._latest_segment_mtime_ns(), 0) / 1e9, 1) if segments else None,
         }

@@ -1,5 +1,5 @@
 name: "Watchtower"
-version: "0.5.4"
+version: "0.5.5"
 description: "Camera event dashboard, clip playback, and live view for a Reolink NVR"
 slug: "watchtower"
 url: "https://github.com/marcusmaday/reolink-nvr-watchtower"
@@ -31,7 +31,7 @@ options:
   nvr_ssl: false
   buffer_enabled: true
   buffer_size_seconds: 60
-  clip_duration_before: 1
+  clip_duration_before: 10
   clip_duration_after: 15
   clip_quality: "medium"
   watch_channels: "all"
